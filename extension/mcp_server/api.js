@@ -6986,8 +6986,10 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                           if (!folder) continue;
                           if (!isFolderAccessible(folder)) continue;
 
-                          // Folder filter (URI prefix match includes subfolders)
-                          if (folderFilterURI && !folder.URI.startsWith(folderFilterURI)) continue;
+                          // Folder filter includes subfolders, but not other folders or
+                          // accounts whose URI merely starts with the same text.
+                          if (folderFilterURI && folder.URI !== folderFilterURI &&
+                              !folder.URI.startsWith(`${folderFilterURI.replace(/\/$/, "")}/`)) continue;
 
                           // Date filters (timestamps in microseconds)
                           const msgDateTs = msgHdr.date || 0;

@@ -34,6 +34,26 @@ function moduleFor(op, args) {
   return Object.keys(MODULES).find(module => MODULES[module].includes(op));
 }
 
+// Experiments filter by the exposed accounts, not by the daemon scope. A call may run
+// with partial coverage only when its own arguments confine it to accounts in scope.
+async function confinedToScope(op, args) {
+  const { folders, identities } = await accountInventory(browser, args._scope.accounts);
+  const inScope = path => Object.hasOwn(folders, path ?? "");
+  switch (op) {
+    case "refreshFolder":
+    case "searchAttachments":
+    case "searchMessages":
+    case "getMessage":
+      return inScope(args.folderPath);
+    case "getMessages":
+      return Array.isArray(args.messages) && args.messages.every(ref => inScope(ref?.folderPath));
+    case "dryRunCompose":
+      return Object.hasOwn(identities, args.from ?? "");
+    default:
+      return false;
+  }
+}
+
 let settings;
 const messageSession = crypto.randomUUID();
 const WRITES = new Set(["restoreMessages", "updateMessage", "deleteMessages", "saveDraft", "sendMail",
@@ -108,9 +128,11 @@ const reconnect = connectDaemon({
     }
     const independent = module === "experiment.calendar" || module === "experiment.contacts";
     if (!independent && (args._scope.headers.length ||
-        !(settings.allowedAccounts ?? []).every(account => args._scope.accounts.includes(account)))) {
-      throw new ToolError("access_denied", "This optional mail operation requires full access to all accounts exposed by the extension.");
+        (!(settings.allowedAccounts ?? []).every(account => args._scope.accounts.includes(account)) &&
+         !await confinedToScope(op, args)))) {
+      throw new ToolError("access_denied", "This optional mail operation requires full access to every account it can reach. Name a folder in a fully accessible account.");
     }
+    signal.throwIfAborted();
     const integration = experiment();
     const requestId = crypto.randomUUID();
     const cancel = () => {
@@ -118,7 +140,9 @@ const reconnect = connectDaemon({
     };
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      const result = await integration.callDaemonTool(op, args, requestId);
+      // Underscore parameters belong to the daemon protocol. Experiments reject unknown parameters.
+      const toolArgs = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("_")));
+      const result = await integration.callDaemonTool(op, toolArgs, requestId);
       signal.throwIfAborted();
       if (typeof result?.error === "string") throw new ToolError("operation_failed", result.error);
       return result;

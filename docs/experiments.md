@@ -7,8 +7,11 @@ tool modules are off until enabled in tb-agent settings. The daemon exposes the
 loaded module names through `tb status` and rejects calls to unavailable modules.
 Daemon-account policy also applies. The dispatcher currently denies folder
 management, filter management and account setup over the daemon connection.
-Optional mail reads require full read access across the extension's account
-allowlist. Calendar and contact modules keep their own profile-wide opt-ins.
+Optional mail reads require full read access on every account they can reach.
+`refreshFolder`, `dryRunCompose`, attachment export and inline images reach only the
+named folder or identity. `searchAttachments` and body search need a `folderPath` to
+be confined that way; without one they need full access across the extension's whole
+account allowlist. Calendar and contact modules keep their own profile-wide opt-ins.
 
 | Capability | What still uses an Experiment |
 | --- | --- |
