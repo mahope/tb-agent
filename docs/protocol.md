@@ -326,6 +326,12 @@ seconds while the extension stays connected. A valid late reply updates the jour
 Check the mailbox before retrying an unconfirmed write. The journal records metadata
 and state, and excludes body, recipient and attachment parameters.
 
+Each record ends with a newline. A crash can leave the last record without one; the
+daemon then logs a warning and truncates it at startup. A lost `intent` was never
+sent, and a lost `finished` leaves its write unconfirmed. A newline-terminated record
+that cannot be parsed is corruption: the daemon refuses to start and leaves the file
+unchanged.
+
 `undo` accepts `{ "auditId": "..." }` and dispatches a daemon-only `restoreMessages`
 request with `expected` (post-write states) and `restore` (previous states). The daemon
 rechecks current account permissions and journals the undo before dispatch. An audit ID
