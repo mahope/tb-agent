@@ -75,8 +75,10 @@ const DENIED: &str = "operation is outside the account policy or its account cou
 impl Policy {
     pub fn load(path: &Path, required: bool) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map_err(|_| anyhow::anyhow!("invalid account policy in {}", path.display())),
+            // The TOML error names the line, column and offending field or value.
+            Ok(text) => toml::from_str(&text).map_err(|err| {
+                anyhow::anyhow!("invalid account policy in {}: {err}", path.display())
+            }),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && !required => {
                 Ok(Self::default())
             }
@@ -589,5 +591,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("tb-policy-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn missing_default_policy_grants_header_reads_only() {
+        let policy = Policy::load(&scratch("absent"), false).unwrap();
+        assert!(policy.allows("account1", Permission::Read));
+        assert!(policy.headers("account1"));
+        for permission in [
+            Permission::Move,
+            Permission::Tag,
+            Permission::Trash,
+            Permission::Send,
+        ] {
+            assert!(!policy.allows("account1", permission), "{permission:?}");
+        }
+    }
+
+    #[test]
+    fn missing_configured_policy_is_an_error() {
+        let path = scratch("required");
+        let error = Policy::load(&path, true).err().unwrap();
+        assert!(format!("{error:#}").contains(&path.display().to_string()));
+    }
+
+    #[test]
+    fn invalid_policy_reports_line_and_field() {
+        let path = scratch("invalid");
+        for (text, expected) in [
+            (
+                "[accounts.a]\naccess = 'full'\npermisions = []\n",
+                ["line 3", "permisions"],
+            ),
+            (
+                "[accounts.a]\naccess = 'ful'\npermissions = []\n",
+                ["line 2", "ful"],
+            ),
+            (
+                "[accounts.a]\naccess = 'full'\npermissions = 'read'\n",
+                ["line 3", "permissions"],
+            ),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let message = Policy::load(&path, true).err().unwrap().to_string();
+            for part in expected {
+                assert!(message.contains(part), "{part} not in {message}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -154,10 +154,19 @@ needed in CI. CLI output is covered by snapshot tests (`insta`).
 - Message content returned to agents is untrusted data. Sending still opens a compose window
   for review unless the user has allowed direct sending in the extension.
 
-The extension's account selection and the daemon policy both apply to WebSocket
-requests. Direct sending requires both the user opt-in and the advanced mail module.
-The optional upstream HTTP bridge has its own settings. Keep it disabled for clients
-that should only have daemon-authorized access.
+The extension's account selection and the daemon policy both apply to mail requests.
+Calendar and contact operations have no mail account, so the daemon policy does not
+restrict them, not even when every account is `off`. They are available only when you
+enable the calendar or contacts module in the extension options. Direct sending requires
+both the user opt-in and the advanced mail module. The upstream HTTP bridge cannot be
+started from tb-agent; all access goes through the daemon.
+
+`connection.extension.json` lies next to `connection.json` with the same owner-only
+permissions. A process that can read it can register as the extension. That gives no
+access to your mail, but it replaces the real extension (denial of service), receives
+what clients send, including message text being composed, and can answer them with
+made-up data. File permissions do not separate processes running as the same user, so
+give a sandboxed agent the client file only.
 
 ### Account policy and undo
 
@@ -202,7 +211,7 @@ and its lock file private. See the protocol for timeout and undo behavior.
 
 # Thunderbird MCP (upstream README)
 
-The sections below describe upstream Thunderbird MCP and its HTTP bridge. For this fork, use the daemon setup above.
+The sections below describe upstream Thunderbird MCP and its HTTP bridge. tb-agent cannot start that bridge. For this fork, use the daemon setup above.
 
 [![CI](https://github.com/TKasperczyk/thunderbird-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/TKasperczyk/thunderbird-mcp/actions/workflows/ci.yml)
 [![Tools](https://img.shields.io/badge/49_Tools-email%2C_compose%2C_filters%2C_calendar%2C_contacts-blue.svg)](#what-you-can-do)
