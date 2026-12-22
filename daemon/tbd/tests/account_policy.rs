@@ -608,3 +608,63 @@ permissions = ["read"]
     }
     assert!(extension.calls().is_empty());
 }
+
+#[tokio::test]
+async fn full_access_reads_do_not_rely_on_the_extension_honouring_scope() {
+    let daemon = TestDaemon::with_policy(Some(
+        r#"
+[accounts.account1]
+access = "full"
+permissions = ["read"]
+[accounts.account2]
+access = "off"
+permissions = ["read"]
+"#,
+    ))
+    .await
+    .unwrap();
+    let _extension = FakeExtension::connect(
+        daemon.extension_info(),
+        FakeConfig {
+            modules: vec!["core".into(), "experiment.attachments".into()],
+            ignore_scope: true,
+            stream_threshold: 300,
+            chunk_size: 100,
+            ..FakeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+    let client = Client::connect(daemon.info(), "policy test").await.unwrap();
+    for (op, params, pointer, key) in [
+        ("listAccounts", json!({}), "", "id"),
+        ("listFolders", json!({}), "", "accountId"),
+        ("searchMessages", json!({"query": ""}), "", "folderPath"),
+        (
+            "searchMessages",
+            json!({"query": "", "offset": 0}),
+            "/messages",
+            "folderPath",
+        ),
+        ("getRecentMessages", json!({}), "", "folderPath"),
+    ] {
+        let result = client.request(op, params, None).await.unwrap();
+        let rows = result.pointer(pointer).unwrap().as_array().unwrap();
+        assert!(!rows.is_empty(), "{op}");
+        for row in rows {
+            let value = row[key].as_str().unwrap();
+            assert!(
+                value != "account2" && value != PERSONAL_INBOX,
+                "{op}: {row}"
+            );
+        }
+    }
+
+    // The extension's own error still reaches a client with full access.
+    let error = client
+        .request("searchAttachments", json!({"nameContains": "pdf"}), None)
+        .await
+        .unwrap_err()
+        .to_body();
+    assert_eq!(error.code, "unsupported_op");
+}

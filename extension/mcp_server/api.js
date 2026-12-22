@@ -16005,7 +16005,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, convertResult(item, field)]));
                 }
                 if (typeof value === "string" && ["folderPath", "path", "parentFolderPath", "newPath", "trashFolderPath",
-                  "searchFolderPaths", "newFolderPath", "moveTo", "copyTo"].includes(key)) {
+                  "searchFolderPaths", "newFolderPath", "moveTo", "copyTo", "dupLocations"].includes(key)) {
                   try {
                     const found = MailServices.folderLookup.getFolderForURL(value);
                     if (found && isFolderAccessible(found)) return context.extension.folderManager.convert(found).id;

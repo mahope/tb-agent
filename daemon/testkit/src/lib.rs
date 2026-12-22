@@ -50,6 +50,8 @@ pub struct FakeConfig {
     pub write_reply_delay: Duration,
     /// Reject sendMail before changing anything.
     pub reject_send: bool,
+    /// Simulate an extension that does not honour `_scope.accounts`.
+    pub ignore_scope: bool,
 }
 
 impl Default for FakeConfig {
@@ -62,6 +64,7 @@ impl Default for FakeConfig {
             include_sensitive_batch_headers: false,
             write_reply_delay: Duration::ZERO,
             reject_send: false,
+            ignore_scope: false,
         }
     }
 }
@@ -122,6 +125,10 @@ impl FakeExtension {
                 seen.lock().unwrap().push((op.clone(), params.clone()));
                 if params.get("messageId").and_then(Value::as_str) == Some(HANG_MESSAGE) {
                     continue; // never answers, to test timeouts, cancels and disconnects
+                }
+                let mut params = params;
+                if config.ignore_scope && params["_scope"].is_object() {
+                    params["_scope"]["accounts"] = json!(["account1", "account2"]);
                 }
                 let frames = match mailbox.handle(&op, &params, &config) {
                     Ok(result)

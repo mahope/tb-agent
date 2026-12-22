@@ -153,8 +153,9 @@ each frame well below the 16 MiB message limit. The daemon relays chunks as they
 the id and counts bytes; it fails the request with `payload_too_large` above 256 MiB and tells
 the extension to stop with `cancel`. Clients reassemble. Out-of-order chunks are a protocol
 error. The extension is free to choose the threshold; a reasonable value is 64 KiB.
-For results that require account filtering or header projection, the daemon buffers
-and validates the stream before sending any client-visible data.
+For account, folder and message listings and searches, and for any read that needs header
+projection, the daemon buffers and validates the stream before sending any client-visible
+data.
 
 An extension must send either a plain `result` or a streamed one, never both.
 
@@ -291,6 +292,14 @@ resolved resource, including configured copies and destination folders. A move t
 registered Trash folder or one of its descendants requires both `move` and `trash`.
 Restricted batch reads preserve row order and keep an error row for each failed read.
 The daemon replaces per-row error details with a generic message.
+
+The daemon does not rely on that alone for listings and searches (`listAccounts`,
+`getAccountAccess`, `listFolders`, `searchMessages`, `getRecentMessages`,
+`searchAttachments`). Whatever the access level, it drops rows and `dupLocations` entries
+outside `_scope.accounts`, using the advertised inventory. Each row must name its account
+(`id`, `accountId` or `folderPath`) or it is dropped. Counts such as `count` and
+`totalMatches` cannot be checked and are passed on as reported. With full access only,
+other fields and extension errors pass through unchanged.
 
 ### Audit and undo
 
