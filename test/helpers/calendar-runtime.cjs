@@ -347,7 +347,7 @@ function loadCalendarRuntime({
   allowAllCalendars = false, parser = "cal", parserFailure,
   identity = { email: "organizer@example.com", fullName: "Organizer" },
   identityKey = "identity-1", unreadableIdentity = false, resolvedIdentity, organizerId,
-  disabled = false, alarmMaxCount, alarmActions,
+  disabled = false, alarmMaxCount, alarmActions, daemonPolicy, accounts = [],
 } = {}) {
   const prefValues = new Map();
   const prefTypes = { PREF_INVALID: 0, PREF_STRING: 32, PREF_BOOL: 128 };
@@ -485,7 +485,8 @@ function loadCalendarRuntime({
     cal, CalEvent: CalendarItem, CalTodo: CalendarTodo, CalAttendee: CalendarAttendee, CalAlarm: CalendarAlarm, Cc,
     Ci: { nsIPrefBranch: prefTypes, calICalendar: CALENDAR_FILTERS, calIAlarm: CALENDAR_ALARM_RELATIONS },
     Services: { prefs: preferences, wm: { getMostRecentWindow: () => window } },
-    MailServices: { accounts: { getIdentity() {
+    daemonPolicy,
+    MailServices: { accounts: { accounts, getIdentity() {
       if (unreadableIdentity) throw new Error("Unreadable calendar identity");
       return identity;
     } } },
@@ -517,8 +518,11 @@ function loadCalendarRuntime({
     snippet("// BEGIN TOOL SCHEMA VALIDATOR", "// END TOOL SCHEMA VALIDATOR"),
     snippet("// BEGIN CALENDAR TOOLS", "// END CALENDAR TOOLS"),
     snippet("// BEGIN TOOL CALL DISPATCH", "// END TOOL CALL DISPATCH"),
+    constant("MCP_EXTRA_CONTENT_BLOCKS"),
+    'const modules = ["experiment.calendar"]; let daemonDispatcher;',
+    snippet("function convertPath(value) {", "return { success: true, modules,"),
     "this.prefNames = { PREF_ALLOWED_ACCOUNTS, PREF_BLOCK_SKIPREVIEW, PREF_ALLOW_ALL_CALENDARS };",
-    "Object.assign(this, { callTool, validateToolArgs, coerceToolArgs, buildTools, normalizeRRule, extractRRuleFromItem, formatEvent, formatAttendee, formatOrganizer });",
+    "Object.assign(this, { callTool, validateToolArgs, coerceToolArgs, buildTools, normalizeRRule, extractRRuleFromItem, formatEvent, formatAttendee, formatOrganizer, daemonDispatcher, getCalendarInventory });",
   ].join("\n"), sandbox);
   if (blockSkipReview !== undefined) prefValues.set(sandbox.prefNames.PREF_BLOCK_SKIPREVIEW, blockSkipReview);
   if (allowedAccounts !== undefined) {

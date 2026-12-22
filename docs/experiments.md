@@ -9,6 +9,9 @@ Daemon-account policy also applies. The dispatcher currently denies folder
 management, filter management and account setup over the daemon connection.
 Optional mail reads require full read access across the extension's account
 allowlist. Calendar and contact modules keep their own profile-wide opt-ins.
+Calendar writes involving attendees also need `send` on the account of the calendar's
+identity, because the calendar server can email invitations, updates or cancellations.
+Other calendar operations and all contact operations are not tied to an account policy.
 
 | Capability | What still uses an Experiment |
 | --- | --- |

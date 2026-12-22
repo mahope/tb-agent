@@ -608,3 +608,181 @@ permissions = ["read"]
     }
     assert!(extension.calls().is_empty());
 }
+
+fn calendar_config(calendar_inventory: bool) -> FakeConfig {
+    FakeConfig {
+        modules: vec!["core".into(), "experiment.calendar".into()],
+        calendar_inventory,
+        ..FakeConfig::default()
+    }
+}
+
+fn event_with_attendees(calendar: Option<&str>) -> Value {
+    let mut params = json!({"title": "Meeting", "startDate": "2026-12-22T10:00:00Z",
+        "attendees": [{"email": "a@example.invalid"}], "skipReview": true});
+    if let Some(calendar) = calendar {
+        params["calendarId"] = json!(calendar);
+    }
+    params
+}
+
+#[tokio::test]
+async fn attendee_writes_require_send_on_the_calendar_account() {
+    let daemon = TestDaemon::with_policy(Some(
+        r#"
+[accounts.account1]
+access = "full"
+permissions = ["read", "send"]
+[accounts.account2]
+access = "off"
+permissions = ["send"]
+"#,
+    ))
+    .await
+    .unwrap();
+    let extension = FakeExtension::connect(daemon.extension_info(), calendar_config(true))
+        .await
+        .unwrap();
+    let client = Client::connect(daemon.info(), "calendar policy test")
+        .await
+        .unwrap();
+    // The default calendar belongs to account2.
+    for calendar in [
+        None,
+        Some(""),
+        Some("personal-calendar"),
+        Some("hidden-calendar"),
+        Some("local-calendar"),
+        Some("unknown-calendar"),
+    ] {
+        let mut update = event_with_attendees(calendar);
+        update["eventId"] = json!("event-1");
+        update["calendarId"] = json!(calendar.unwrap_or("personal-calendar"));
+        update["_inviteIdentity"] = json!("id2");
+        for (op, params) in [
+            ("createEvent", event_with_attendees(calendar)),
+            ("updateEvent", update),
+        ] {
+            let denied = client.request(op, params, None).await.unwrap_err();
+            assert_eq!(
+                denied.to_body().code,
+                "permission_denied",
+                "{op} {calendar:?}"
+            );
+        }
+    }
+    assert!(extension.calls().is_empty());
+
+    client
+        .request(
+            "createEvent",
+            event_with_attendees(Some("work-calendar")),
+            None,
+        )
+        .await
+        .unwrap();
+    let calls = extension.calls();
+    assert_eq!(calls[0].1["_inviteIdentity"], "id1");
+    assert_eq!(calls[0].1["_scope"]["accounts"], json!(["account1"]));
+}
+
+#[tokio::test]
+async fn event_changes_carry_the_invite_identity_only_with_send() {
+    let daemon = TestDaemon::with_policy(Some(
+        r#"
+[accounts.account1]
+access = "full"
+permissions = ["send"]
+[accounts.account2]
+access = "full"
+permissions = ["read"]
+"#,
+    ))
+    .await
+    .unwrap();
+    let extension = FakeExtension::connect(daemon.extension_info(), calendar_config(true))
+        .await
+        .unwrap();
+    let client = Client::connect(daemon.info(), "calendar policy test")
+        .await
+        .unwrap();
+    for (calendar, identity) in [
+        ("work-calendar", json!("id1")),
+        ("personal-calendar", Value::Null),
+        ("local-calendar", Value::Null),
+        ("unknown-calendar", Value::Null),
+    ] {
+        for (op, id) in [
+            ("updateEvent", "eventId"),
+            ("deleteEvent", "eventId"),
+            ("updateTask", "taskId"),
+        ] {
+            let params = json!({id: "item-1", "calendarId": calendar, "_inviteIdentity": "id2"});
+            client.request(op, params, None).await.unwrap();
+            let (_, forwarded) = extension.calls().pop().unwrap();
+            assert_eq!(forwarded["_inviteIdentity"], identity, "{op} {calendar}");
+        }
+    }
+    // Without attendees, creating an event needs no send permission.
+    let event = json!({"title": "Focus", "startDate": "2026-12-22T10:00:00Z", "attendees": []});
+    client.request("createEvent", event, None).await.unwrap();
+    let (_, forwarded) = extension.calls().pop().unwrap();
+    assert!(forwarded.get("calendarId").is_none());
+}
+
+#[tokio::test]
+async fn attendee_events_without_a_calendar_use_the_checked_default() {
+    let daemon = TestDaemon::with_policy(Some(
+        "[accounts.account2]\naccess = 'full'\npermissions = ['send']",
+    ))
+    .await
+    .unwrap();
+    let extension = FakeExtension::connect(daemon.extension_info(), calendar_config(true))
+        .await
+        .unwrap();
+    let client = Client::connect(daemon.info(), "calendar policy test")
+        .await
+        .unwrap();
+    client
+        .request("createEvent", event_with_attendees(None), None)
+        .await
+        .unwrap();
+    let calls = extension.calls();
+    assert_eq!(calls[0].1["calendarId"], "personal-calendar");
+    assert_eq!(calls[0].1["_inviteIdentity"], "id2");
+}
+
+#[tokio::test]
+async fn extensions_without_a_calendar_inventory_cannot_change_events() {
+    let daemon = TestDaemon::with_policy(Some(
+        "[accounts.account1]\naccess = 'full'\npermissions = ['send']",
+    ))
+    .await
+    .unwrap();
+    let extension = FakeExtension::connect(daemon.extension_info(), calendar_config(false))
+        .await
+        .unwrap();
+    let client = Client::connect(daemon.info(), "calendar policy test")
+        .await
+        .unwrap();
+    for (op, params) in [
+        ("createEvent", event_with_attendees(None)),
+        ("createEvent", event_with_attendees(Some("work-calendar"))),
+        (
+            "updateEvent",
+            json!({"eventId": "event-1", "calendarId": "work-calendar"}),
+        ),
+        (
+            "deleteEvent",
+            json!({"eventId": "event-1", "calendarId": "work-calendar"}),
+        ),
+        (
+            "updateTask",
+            json!({"taskId": "event-1", "calendarId": "work-calendar"}),
+        ),
+    ] {
+        let denied = client.request(op, params, None).await.unwrap_err();
+        assert_eq!(denied.to_body().code, "permission_denied", "{op}");
+    }
+    assert!(extension.calls().is_empty());
+}

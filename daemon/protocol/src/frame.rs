@@ -60,6 +60,12 @@ pub struct Inventory {
     pub identities: BTreeMap<String, Identity>,
     pub default_identity: Option<String>,
     pub trash_folders: BTreeMap<String, String>,
+    /// Calendar ID to the ID of its identity, or `None` when that identity is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendars: Option<BTreeMap<String, Option<String>>>,
+    /// Calendar used when `createEvent` names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_calendar: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

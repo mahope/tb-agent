@@ -181,6 +181,11 @@ sender, subject, date, folder, read and flagged status, and tags. `headers` gran
 read access. `off` disables access. `full` enables the explicitly listed permissions.
 `move` covers move and copy, `tag` covers tags and read/flagged changes, `trash`
 covers trash and deletion, and `send` covers compose, send, draft, reply and forward.
+Calendar writes involving attendees need `send` on the account of the calendar's identity,
+since the server can email invitations or cancellations. Reconnect the extension after
+adding a calendar or changing its identity.
+Changing or deleting events requires an extension version that reports calendar identities,
+so update the extension together with the daemon.
 An explicit move into Trash also requires `trash`. Display in Thunderbird needs
 `read` and `tag` because the UI can automatically mark a message as read.
 Deletion moves messages to the registered Trash; deleting from Trash is permanent.
