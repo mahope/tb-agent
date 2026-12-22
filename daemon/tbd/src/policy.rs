@@ -452,6 +452,12 @@ impl Scope {
                             .and_then(|path| owner(inventory, path).ok())
                             .is_some_and(|id| self.accounts.contains(id))
                     });
+                    // Extensions omit the field when there are no duplicates.
+                    if paths.is_empty()
+                        && let Some(fields) = item.as_object_mut()
+                    {
+                        fields.remove("dupLocations");
+                    }
                 }
                 return item;
             }
@@ -625,6 +631,11 @@ mod tests {
         let other = json!({"id": "2", "folderPath": "b/inbox"});
         let unnamed = json!({"id": "3"});
         let rows = json!([mine, other, unnamed]);
+        let foreign_copy = json!([{"folderPath": "a/inbox", "dupLocations": ["b/inbox"]}]);
+        assert_eq!(
+            scope.project(&inventory, "searchMessages", foreign_copy),
+            json!([{"folderPath": "a/inbox"}])
+        );
         let cases = [
             ("searchMessages", rows.clone(), json!([kept])),
             (

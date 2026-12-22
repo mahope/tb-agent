@@ -397,6 +397,29 @@ impl Mailbox {
                 .filter(|account| scoped(params, account["id"].as_str().unwrap()))
                 .collect(),
             )),
+            "getAccountAccess" => {
+                let accounts: Vec<Value> = ["account1", "account2"]
+                    .into_iter()
+                    .filter(|id| scoped(params, id))
+                    .map(|id| json!({"id": id}))
+                    .collect();
+                Ok(json!({"mode": "all", "accounts": accounts}))
+            }
+            "searchAttachments" => {
+                if params.get("nameContains").is_none() && params.get("contentType").is_none() {
+                    return Err((
+                        "invalid_params".into(),
+                        "nameContains or contentType is required".into(),
+                    ));
+                }
+                let hits: Vec<Value> = self
+                    .messages
+                    .iter()
+                    .filter(|m| can_access(m))
+                    .cloned()
+                    .collect();
+                Ok(json!({"messages": hits}))
+            }
             "listFolders" => {
                 let all = [
                     ("account1", "Inbox", INBOX, 3, 1),

@@ -647,6 +647,13 @@ permissions = ["read"]
             "folderPath",
         ),
         ("getRecentMessages", json!({}), "", "folderPath"),
+        ("getAccountAccess", json!({}), "/accounts", "id"),
+        (
+            "searchAttachments",
+            json!({"nameContains": "pdf"}),
+            "/messages",
+            "folderPath",
+        ),
     ] {
         let result = client.request(op, params, None).await.unwrap();
         let rows = result.pointer(pointer).unwrap().as_array().unwrap();
@@ -662,9 +669,9 @@ permissions = ["read"]
 
     // The extension's own error still reaches a client with full access.
     let error = client
-        .request("searchAttachments", json!({"nameContains": "pdf"}), None)
+        .request("searchAttachments", json!({}), None)
         .await
         .unwrap_err()
         .to_body();
-    assert_eq!(error.code, "unsupported_op");
+    assert_eq!(error.code, "invalid_params");
 }

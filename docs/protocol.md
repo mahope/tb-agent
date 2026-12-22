@@ -293,10 +293,10 @@ registered Trash folder or one of its descendants requires both `move` and `tras
 Restricted batch reads preserve row order and keep an error row for each failed read.
 The daemon replaces per-row error details with a generic message.
 
-The daemon does not rely on that alone for listings and searches (`listAccounts`,
-`getAccountAccess`, `listFolders`, `searchMessages`, `getRecentMessages`,
-`searchAttachments`). Whatever the access level, it drops rows and `dupLocations` entries
-outside `_scope.accounts`, using the advertised inventory. Each row must name its account
+The daemon does not rely on the extension's scope enforcement alone for listings and
+searches (`listAccounts`, `getAccountAccess`, `listFolders`, `searchMessages`,
+`getRecentMessages`, `searchAttachments`). Whatever the access level, it drops rows and
+`dupLocations` entries outside `_scope.accounts`, using the advertised inventory. Each row must name its account
 (`id`, `accountId` or `folderPath`) or it is dropped. Counts such as `count` and
 `totalMatches` cannot be checked and are passed on as reported. With full access only,
 other fields and extension errors pass through unchanged.
