@@ -105,17 +105,27 @@ impl Audit {
             failed: false,
         };
         let mut reader = BufReader::new(audit.file.try_clone()?);
-        let mut line = String::new();
+        // Bytes, because a crash can cut the last record inside a UTF-8 character.
+        let mut line = Vec::new();
         let mut line_number = 0;
-        while reader.read_line(&mut line)? != 0 {
+        let mut valid_len = 0;
+        while reader.read_until(b'\n', &mut line)? != 0 {
             line_number += 1;
-            ensure!(
-                line.ends_with('\n'),
-                "incomplete audit log record on line {line_number}"
-            );
-            let event = serde_json::from_str(&line)
+            if !line.ends_with(b"\n") {
+                // The append never completed. A lost intent was never sent, but a lost outcome
+                // leaves its write unconfirmed although Thunderbird may have applied it.
+                tracing::warn!(
+                    "discarding incomplete audit log record on line {line_number} ({} bytes)",
+                    line.len()
+                );
+                truncate(path, valid_len)
+                    .with_context(|| format!("truncate audit log {}", path.display()))?;
+                break;
+            }
+            let event = serde_json::from_slice(&line)
                 .map_err(|_| anyhow::anyhow!("invalid audit log record on line {line_number}"))?;
             audit.apply(event)?;
+            valid_len += line.len() as u64;
             line.clear();
         }
         Ok(audit)
@@ -222,6 +232,13 @@ impl Audit {
     }
 }
 
+fn truncate(path: &Path, len: u64) -> std::io::Result<()> {
+    // A separate handle: Windows does not allow resizing through an append-only one.
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(len)?;
+    file.sync_all()
+}
+
 fn open_private(options: &mut OpenOptions, path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
@@ -320,6 +337,65 @@ mod tests {
         let audit = Audit::open(&path).unwrap();
         assert!(audit.undo(&confirmed).is_none());
         drop(audit);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn intent() -> WriteIntent {
+        WriteIntent {
+            accounts: ["account1".to_owned()].into(),
+            operation: "updateMessage".into(),
+            permissions: [Permission::Tag].into(),
+            message_ids: vec!["blåbær@example.com".into()],
+            previous: vec![],
+            reversible: false,
+            undo_of: None,
+        }
+    }
+
+    /// A journal holding one intent, as a (directory, path, content) triple.
+    fn journal() -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
+        let dir = std::env::temp_dir().join(format!("tb-audit-{}", new_token()));
+        let path = dir.join("audit.jsonl");
+        Audit::open(&path).unwrap().begin(intent()).unwrap();
+        let content = std::fs::read(&path).unwrap();
+        (dir, path, content)
+    }
+
+    #[test]
+    fn truncates_an_incomplete_last_record() {
+        let (dir, path, good) = journal();
+        // Cut inside the two-byte "å", complete JSON lacking only its newline, and zeroes.
+        let inside_character = good.windows(2).position(|w| w == "å".as_bytes()).unwrap() + 1;
+        for tail in [&good[..inside_character], &good[..good.len() - 1], &[0; 16]] {
+            std::fs::write(&path, [&good[..], tail].concat()).unwrap();
+            let mut audit = Audit::open(&path).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), good);
+            audit.begin(intent()).unwrap();
+            drop(audit);
+            Audit::open(&path).unwrap();
+        }
+        // A crash during the very first append leaves nothing to keep.
+        std::fs::write(&path, &good[..10]).unwrap();
+        Audit::open(&path).unwrap();
+        assert!(std::fs::read(&path).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_corrupt_terminated_records_without_changing_the_file() {
+        let (dir, path, good) = journal();
+        let corrupt: [&[u8]; 2] = [b"{\"event\":\n", b"\xff\n"];
+        for bad in corrupt {
+            for content in [
+                [bad, &good[..]].concat(),
+                [&good[..], bad].concat(),
+                [bad, &good[..10]].concat(),
+            ] {
+                std::fs::write(&path, &content).unwrap();
+                assert!(Audit::open(&path).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), content);
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
