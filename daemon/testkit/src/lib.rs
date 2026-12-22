@@ -50,6 +50,8 @@ pub struct FakeConfig {
     pub write_reply_delay: Duration,
     /// Reject sendMail before changing anything.
     pub reject_send: bool,
+    /// Advertise calendar identities, as current extensions do.
+    pub calendar_inventory: bool,
 }
 
 impl Default for FakeConfig {
@@ -62,6 +64,7 @@ impl Default for FakeConfig {
             include_sensitive_batch_headers: false,
             write_reply_delay: Duration::ZERO,
             reject_send: false,
+            calendar_inventory: true,
         }
     }
 }
@@ -93,7 +96,15 @@ impl FakeExtension {
                 thunderbird: Some("154.0".into()),
                 extension_version: Some("0.0.0-fake".into()),
                 modules: config.modules.clone(),
-                inventory: Some(Box::new(inventory())),
+                inventory: Some(Box::new(if config.calendar_inventory {
+                    inventory()
+                } else {
+                    Inventory {
+                        calendars: None,
+                        default_calendar: None,
+                        ..inventory()
+                    }
+                })),
             }),
         });
         sink.send(Message::text(hello.to_text())).await?;
@@ -232,6 +243,16 @@ fn inventory() -> Inventory {
         .into(),
         default_identity: Some("id1".into()),
         trash_folders: [("account1".into(), TRASH.into())].into(),
+        calendars: Some(
+            [
+                ("work-calendar".into(), Some("id1".into())),
+                ("personal-calendar".into(), Some("id2".into())),
+                ("hidden-calendar".into(), Some("not-exposed".into())),
+                ("local-calendar".into(), None),
+            ]
+            .into(),
+        ),
+        default_calendar: Some("personal-calendar".into()),
     }
 }
 
@@ -695,6 +716,9 @@ impl Mailbox {
             "sendMail" | "replyToMessage" | "forwardMessage" => {
                 let direct = params.get("skipReview").and_then(Value::as_bool) == Some(true);
                 Ok(json!({"success": true, "mode": if direct { "sent" } else { "review" }}))
+            }
+            "createEvent" | "updateEvent" | "deleteEvent" | "createTask" | "updateTask" => {
+                Ok(json!({"success": true}))
             }
             other => Err((
                 "unsupported_op".into(),

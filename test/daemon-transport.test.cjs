@@ -115,8 +115,10 @@ test("protocol v2 background enforces daemon scope before accessing Thunderbird"
   Object.assign(global, {
     WebSocket: Socket,
     browser: {
+      mcpServer: { configureDaemon: async () => ({ success: true, modules: ["experiment.calendar"],
+        calendars: { "calendar-1": "identity-work" }, defaultCalendar: "calendar-1" }) },
       runtime: { getBrowserInfo: async () => ({ version: "154.0" }), getManifest: () => ({ version: "0.10.0" }), onMessage: listeners },
-      storage: { local: { get: async () => ({ daemonConnection: address, daemonSettings: { allowedAccounts: ["work", "personal"] } }) },
+      storage: { local: { get: async () => ({ daemonConnection: address, daemonSettings: { allowedAccounts: ["work", "personal"], modules: ["experiment.calendar"] } }) },
         onChanged: listeners },
       accounts: { list: async () => [work, personal], getDefault: async () => work,
         getDefaultIdentity: async () => work.identities[0] },
@@ -152,6 +154,8 @@ test("protocol v2 background enforces daemon scope before accessing Thunderbird"
     assert.equal(socket.frames[0].protocol, 2);
     assert.equal(socket.frames[0].capabilities.inventory.folders["work://Trash"], "work");
     assert.equal(socket.frames[0].capabilities.inventory.defaultIdentity, "identity-work");
+    assert.deepEqual(socket.frames[0].capabilities.inventory.calendars, { "calendar-1": "identity-work" });
+    assert.equal(socket.frames[0].capabilities.inventory.defaultCalendar, "calendar-1");
     socket.incoming({ type: "welcome", protocol: 2 });
     let nextId = 0;
     async function request(op, params) {

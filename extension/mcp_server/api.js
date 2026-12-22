@@ -7456,6 +7456,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
             // END CONTACT TOOL HANDLERS
 
             // BEGIN CALENDAR TOOLS
+            const INVITE_POLICY_ERROR = "Account policy does not allow calendar writes with attendees. Grant send to the account of the calendar's identity. If the calendar or its identity changed, reconnect the extension.";
             const ATTENDEE_REVIEW_ERROR = 'The "Block skipReview" setting in Thunderbird MCP Options makes events with attendees other than the calendar user read-only through MCP and blocks adding attendees. Updates and deletions can send invitations or cancellations without review. Disable that setting to allow these writes.';
             const MAX_EVENT_ATTENDEES = 100;
             const MAX_EVENT_OCCURRENCES = 501;
@@ -7596,11 +7597,48 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               }
             }
 
+            // Account identity that calendar invitations belong to, or null when it
+            // is unknown or ambiguous.
+            function getCalendarIdentityKey(calendar) {
+              const identity = getCalendarIdentity(calendar);
+              if (!identity || identity.key) return identity?.key ?? null;
+              const email = normalizeCalendarEmail(identity.email);
+              const keys = new Set();
+              for (const account of MailServices.accounts.accounts) {
+                for (const candidate of account.identities) {
+                  if (normalizeCalendarEmail(candidate.email) === email) keys.add(candidate.key);
+                }
+              }
+              return keys.size === 1 ? [...keys][0] : null;
+            }
+
+            function getCalendarInventory() {
+              try {
+                const calendars = cal.manager.getCalendars();
+                const target = calendars.find(c => !c.getProperty("disabled") && !c.readOnly);
+                return {
+                  calendars: Object.fromEntries(calendars.map(c => [c.id, getCalendarIdentityKey(c)])),
+                  defaultCalendar: target?.id ?? null,
+                };
+              } catch {
+                // Without this inventory the daemon refuses event changes.
+                return {};
+              }
+            }
+
+            // The daemon names the identity its account policy allows to invite.
+            // Upstream HTTP requests have no daemon policy and keep their own gates.
+            function isInvitePermitted(calendar, inviteIdentity) {
+              if (typeof daemonPolicy === "undefined" || !daemonPolicy) return true;
+              return typeof inviteIdentity === "string" && getCalendarIdentityKey(calendar) === inviteIdentity;
+            }
+
             // One write guard for both update/delete paths. Inspect the stored
             // series before a replacement list or recurrence can erase attendees.
-            function assertEventWriteAllowed(event, calendar, occurrence = null, attendees) {
+            function assertEventWriteAllowed(event, calendar, occurrence, attendees, inviteIdentity) {
               const blocked = isSkipReviewBlocked();
-              if (!blocked && attendees == null) return;
+              const invitePermitted = isInvitePermitted(calendar, inviteIdentity);
+              if (!blocked && invitePermitted && attendees == null) return;
               const items = [];
               const ownEmail = normalizeCalendarEmail(getCalendarIdentity(calendar)?.email);
               let existing;
@@ -7633,6 +7671,10 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               }
               if (blocked && (attendees?.length > 0 || hasOtherAttendees)) {
                 throw new Error(ATTENDEE_REVIEW_ERROR);
+              }
+              // Includes self-only invitations: changing one can notify its organizer.
+              if (!invitePermitted && (attendees?.length > 0 || existing.length > 0)) {
+                throw new Error(INVITE_POLICY_ERROR);
               }
               if (attendees != null) {
                 for (const item of items) {
@@ -7695,7 +7737,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               event.organizer = organizer;
             }
 
-            async function createEvent(title, startDate, endDate, location, description, calendarId, allDay, skipReview, status, showAs, categories, onlineMeeting, recurrence, attendees, reminders, signal) {
+            async function createEvent(title, startDate, endDate, location, description, calendarId, allDay, skipReview, status, showAs, categories, onlineMeeting, recurrence, attendees, reminders, signal, inviteIdentity) {
               if (!cal || !CalEvent) {
                 return { error: "Calendar module not available" };
               }
@@ -7833,6 +7875,10 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   if (!targetCalendar) {
                     return { error: "No writable calendar found" };
                   }
+                }
+
+                if (attendees?.length > 0 && !isInvitePermitted(targetCalendar, inviteIdentity)) {
+                  return { error: INVITE_POLICY_ERROR };
                 }
 
                 event.calendar = targetCalendar;
@@ -8182,7 +8228,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               };
             }
 
-            async function updateTask(taskId, calendarId, title, dueDate, description, completed, percentComplete, priority, signal) {
+            async function updateTask(taskId, calendarId, title, dueDate, description, completed, percentComplete, priority, signal, inviteIdentity) {
               if (!cal) return { error: "Calendar not available" };
               try {
                 if (!taskId) return { error: "taskId is required" };
@@ -8216,6 +8262,10 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   oldItem = items.find(i => i.id === taskId) || null;
                 }
                 if (!oldItem) return { error: `Task not found: ${taskId}` };
+                // Tasks can have attendees, and direct lookup also accepts event IDs.
+                if (!isInvitePermitted(calendar, inviteIdentity)) {
+                  assertEventWriteAllowed(oldItem, calendar, null, null, inviteIdentity);
+                }
 
                 const newItem = oldItem.clone();
                 const changes = [];
@@ -8677,7 +8727,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               return {};
             }
 
-            async function updateEvent(eventId, calendarId, title, startDate, endDate, location, description, status, showAs, categories, onlineMeeting, recurrence, recurrenceId, attendees, reminders, signal) {
+            async function updateEvent(eventId, calendarId, title, startDate, endDate, location, description, status, showAs, categories, onlineMeeting, recurrence, recurrenceId, attendees, reminders, signal, inviteIdentity) {
               if (!cal) return { error: "Calendar not available" };
               try {
                 if (attendees != null) {
@@ -8720,7 +8770,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   if (!occurrence) {
                     return { error: `No occurrence found at recurrenceId: ${recurrenceId}` };
                   }
-                  assertEventWriteAllowed(oldItem, calendar, occurrence, attendees);
+                  assertEventWriteAllowed(oldItem, calendar, occurrence, attendees, inviteIdentity);
 
                   const modOcc = occurrence.clone();
                   const r = applyEventChanges(modOcc, title, startDate, endDate, location, description);
@@ -8745,7 +8795,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                 }
 
                 // ---- Master / series path (default) ----
-                assertEventWriteAllowed(oldItem, calendar, null, attendees);
+                assertEventWriteAllowed(oldItem, calendar, null, attendees, inviteIdentity);
                 const newItem = oldItem.clone();
                 const r = applyEventChanges(newItem, title, startDate, endDate, location, description);
                 if (r.error) return { error: r.error };
@@ -8785,7 +8835,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               }
             }
 
-            async function deleteEvent(eventId, calendarId, recurrenceId, signal) {
+            async function deleteEvent(eventId, calendarId, recurrenceId, signal, inviteIdentity) {
               if (!cal) return { error: "Calendar not available" };
               try {
                 if (!eventId) return { error: "eventId is required" };
@@ -8817,7 +8867,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   if (!occurrence) {
                     return { error: `No occurrence found at recurrenceId: ${recurrenceId}` };
                   }
-                  assertEventWriteAllowed(item, calendar, occurrence);
+                  assertEventWriteAllowed(item, calendar, occurrence, null, inviteIdentity);
                   const newItem = item.clone();
                   newItem.recurrenceInfo.removeOccurrenceAt(rid.recDt);
                   signal?.throwIfAborted();
@@ -8825,7 +8875,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   return { success: true, deleted: eventId, recurrenceId, mode: "occurrence" };
                 }
 
-                assertEventWriteAllowed(item, calendar);
+                assertEventWriteAllowed(item, calendar, null, null, inviteIdentity);
                 const isRecurring = !!item.recurrenceInfo;
                 signal?.throwIfAborted();
                 await calendar.deleteItem(item);
@@ -15909,13 +15959,13 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                 case "refreshCalendar":
                   return await refreshCalendar(args.calendarId, args.timeoutMs);
                 case "createEvent":
-                  return await createEvent(args.title, args.startDate, args.endDate, args.location, args.description, args.calendarId, args.allDay, args.skipReview, args.status, args.showAs, args.categories, args.onlineMeeting, args.recurrence, args.attendees, args.reminders, signal);
+                  return await createEvent(args.title, args.startDate, args.endDate, args.location, args.description, args.calendarId, args.allDay, args.skipReview, args.status, args.showAs, args.categories, args.onlineMeeting, args.recurrence, args.attendees, args.reminders, signal, args._inviteIdentity);
                 case "listEvents":
                   return await listEvents(args.calendarId, args.startDate, args.endDate, args.maxResults);
                 case "updateEvent":
-                  return await updateEvent(args.eventId, args.calendarId, args.title, args.startDate, args.endDate, args.location, args.description, args.status, args.showAs, args.categories, args.onlineMeeting, args.recurrence, args.recurrenceId, args.attendees, args.reminders, signal);
+                  return await updateEvent(args.eventId, args.calendarId, args.title, args.startDate, args.endDate, args.location, args.description, args.status, args.showAs, args.categories, args.onlineMeeting, args.recurrence, args.recurrenceId, args.attendees, args.reminders, signal, args._inviteIdentity);
                 case "deleteEvent":
-                  return await deleteEvent(args.eventId, args.calendarId, args.recurrenceId, signal);
+                  return await deleteEvent(args.eventId, args.calendarId, args.recurrenceId, signal, args._inviteIdentity);
                 case "listCategories":
                   return listCategories();
                 case "createTask":
@@ -15923,7 +15973,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                 case "listTasks":
                   return await listTasks(args.calendarId, args.completed, args.dueBefore, args.maxResults);
                 case "updateTask":
-                  return await updateTask(args.taskId, args.calendarId, args.title, args.dueDate, args.description, args.completed, args.percentComplete, args.priority, signal);
+                  return await updateTask(args.taskId, args.calendarId, args.title, args.dueDate, args.description, args.completed, args.percentComplete, args.priority, signal, args._inviteIdentity);
                 case "sendMail":
                   return await composeMail(args);
                 case "saveDraft":
@@ -16024,9 +16074,11 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                 }
                 const tool = buildTools().find(item => item.name === name);
                 if (!tool || !isToolEnabled(name)) return { error: "Tool is unavailable or disabled." };
-                const problems = validateToolArgs(name, args);
+                // Underscore fields are daemon routing data, not tool parameters.
+                const translated = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("_")));
+                const problems = validateToolArgs(name, translated);
                 if (problems.length) return { error: problems.join("; ") };
-                const translated = { ...args };
+                translated._inviteIdentity = args._inviteIdentity;
                 for (const field of ["folderPath", "replaceFolderPath", "parentFolderPath", "newParentPath", "moveTo", "copyTo"]) {
                   if (typeof translated[field] === "string") translated[field] = convertPath(translated[field]);
                 }
@@ -16041,7 +16093,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                 }
                 return converted;
               };
-              return { success: true, modules };
+              return { success: true, modules, ...(modules.includes("experiment.calendar") ? getCalendarInventory() : {}) };
             }
 
             const server = new HttpServer();

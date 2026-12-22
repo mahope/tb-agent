@@ -228,7 +228,7 @@ configured file prevents startup. See the [policy example](../README.md#account-
 | `move` | Move and copy |
 | `tag` | Add/remove tags, mark read/unread, flag/unflag, display in Thunderbird (may mark as read) |
 | `trash` | Trash, delete and replace an existing draft |
-| `send` | Save draft, compose, send, reply and forward, including review mode |
+| `send` | Save draft, compose, send, reply and forward, including review mode. Calendar writes involving attendees. |
 | `filters`, `rules`, `accounts` | Reserved for future management operations |
 
 Every permission needed for a compound write must be granted on its affected accounts.
@@ -243,6 +243,22 @@ Message reads and searches expose only `id`, `author`, `subject`, `date`,
 `folderPath`, `read`, `flagged` and `tags`. A mixed `getMessages` request retains regular
 content for full-access messages. When any requested account is header-only, the daemon
 clears batch-wide raw-source, attachment-saving and inline-image options.
+
+### Calendar writes with attendees
+
+A calendar server can email invitations, updates or cancellations when an event with
+attendees changes. The daemon refuses `createEvent` and `updateEvent` with a nonempty
+`attendees` list unless the account of the calendar's identity grants `send`. A calendar
+without a known identity on an advertised account cannot be used for these writes.
+When `createEvent` has attendees and no `calendarId`, the daemon uses `defaultCalendar`.
+
+The daemon cannot see attendees already stored on an event. For `createEvent`,
+`updateEvent`, `deleteEvent` and `updateTask` it therefore sends `_inviteIdentity`, the
+calendar's identity ID, only when that account grants `send`. Before writing, the extension
+must refuse an item with any attendees, including those on affected occurrences, unless
+`_inviteIdentity` matches the calendar's current identity. Writes without attendees need no
+`send` permission. The daemon refuses `updateEvent`, `deleteEvent` and `updateTask` from an
+extension that does not advertise `calendars`.
 
 ### Extension routing contract
 
@@ -267,12 +283,16 @@ keeps it private. Without an inventory, the daemon rejects mailbox requests.
     }
   },
   "defaultIdentity": "id1",
-  "trashFolders": { "account1": "imap://work.example/Trash" }
+  "trashFolders": { "account1": "imap://work.example/Trash" },
+  "calendars": { "work-calendar": "id1", "local-calendar": null },
+  "defaultCalendar": "work-calendar"
 }
 ```
 
 Folder keys are exact, unambiguous locators from Thunderbird. A null draft or sent folder
-means that identity has no such destination. When accounts, identities, ownership or
+means that identity has no such destination. `calendars` maps each calendar to its
+identity ID, or null when unknown; it is sent when the calendar module is loaded. When
+accounts, calendars, identities, ownership or
 destination settings change, refresh the inventory by reconnecting. Reject a request if a
 resource can no longer be resolved as advertised, or if it would touch an unlisted resource.
 Never substitute an identity or fall back to a different account.

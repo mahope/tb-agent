@@ -71,6 +71,8 @@ pub(crate) struct Route {
 }
 
 const DENIED: &str = "operation is outside the account policy or its account could not be resolved";
+const INVITE_DENIED: &str =
+    "calendar writes with attendees need `send` on the account of the calendar's identity";
 
 impl Policy {
     pub fn load(path: &Path, required: bool) -> Result<Self> {
@@ -98,6 +100,15 @@ impl Policy {
         self.accounts
             .get(account)
             .is_none_or(|p| p.access == Access::Headers)
+    }
+
+    /// The calendar's identity and account, when the account may send invitations.
+    fn inviter<'a>(&self, inventory: &'a Inventory, calendar: &str) -> Option<(&'a str, &'a str)> {
+        let identity = inventory.calendars.as_ref()?.get(calendar)?.as_deref()?;
+        let account = inventory.identities.get(identity)?.account_id.as_str();
+        (inventory.accounts.iter().any(|id| id == account)
+            && self.allows(account, Permission::Send))
+        .then_some((identity, account))
     }
 
     pub fn undo_scope(
@@ -350,6 +361,32 @@ impl Policy {
                 params["_identityAccount"] = json!(identity.account_id);
                 params["from"] = json!(identity_id);
                 permissions.insert(Send);
+            }
+            "createEvent" | "updateEvent" | "deleteEvent" | "updateTask" => {
+                let invites = params["attendees"]
+                    .as_array()
+                    .is_some_and(|attendees| !attendees.is_empty());
+                if op == "createEvent" {
+                    if invites && params["calendarId"].as_str().is_none_or(str::is_empty) {
+                        params["calendarId"] =
+                            json!(inventory.default_calendar.as_deref().ok_or(INVITE_DENIED)?);
+                    }
+                } else if inventory.calendars.is_none() {
+                    // This extension cannot check the stored attendees against the policy.
+                    return Err(DENIED);
+                }
+                let inviter = params["calendarId"]
+                    .as_str()
+                    .and_then(|calendar| self.inviter(inventory, calendar));
+                if let Some((identity, account)) = inviter {
+                    params["_inviteIdentity"] = json!(identity);
+                    if invites {
+                        accounts.insert(account.to_owned());
+                        permissions.insert(Send);
+                    }
+                } else if invites {
+                    return Err(INVITE_DENIED);
+                }
             }
             _ if independent => {}
             _ => return Err(DENIED),

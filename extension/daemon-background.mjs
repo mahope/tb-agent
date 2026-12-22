@@ -56,6 +56,7 @@ const reconnect = connectDaemon({
   async capabilities() {
     const requested = Array.isArray(settings.modules) ? settings.modules : [];
     let optional = [];
+    let calendarInventory = {};
     if (requested.length && experiment()) {
       try {
         const result = await experiment().configureDaemon({
@@ -65,7 +66,10 @@ const reconnect = connectDaemon({
           allowContactWrites: settings.allowContactWrites === true,
           modules: requested,
         });
-        if (result.success) optional = result.modules;
+        if (result.success) {
+          optional = result.modules;
+          calendarInventory = { calendars: result.calendars, defaultCalendar: result.defaultCalendar };
+        }
       } catch {
         // Thunderbird can disable Experiments independently of the add-on.
       }
@@ -74,8 +78,11 @@ const reconnect = connectDaemon({
       thunderbird: (await browser.runtime.getBrowserInfo()).version,
       extensionVersion: browser.runtime.getManifest().version,
       modules: ["core", ...optional],
-      inventory: await accountInventory(browser, Array.isArray(settings.allowedAccounts) ? settings.allowedAccounts : [],
-        draftDestination(experiment())),
+      inventory: {
+        ...await accountInventory(browser, Array.isArray(settings.allowedAccounts) ? settings.allowedAccounts : [],
+          draftDestination(experiment())),
+        ...calendarInventory,
+      },
     };
   },
   async dispatch(op, args, signal, modules) {
