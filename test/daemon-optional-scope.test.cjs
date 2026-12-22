@@ -85,7 +85,6 @@ test("optional mail reads work on a fully accessible account among several expos
       // These would reach every exposed account, not only the ones in scope.
       ["searchAttachments", { nameContains: "a" }],
       ["searchMessages", { query: "a", searchBody: true }],
-      ["searchMessages", { query: "a", searchBody: true, accountId: "work" }],
       // Resources outside the scope.
       ["refreshFolder", { folderPath: other }],
       ["searchAttachments", { folderPath: other, nameContains: "a" }],

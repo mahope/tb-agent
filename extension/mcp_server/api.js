@@ -6927,7 +6927,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               const endDateTs = parsedEndDate !== null ? (parsedEndDate + endDateOffset) * 1000 : null;
               const startDateTs = parsedStartDate !== null ? parsedStartDate * 1000 : null;
 
-              // Resolve folder filter upfront -- match by URI prefix for subfolder inclusion
+              // Resolve folder filter upfront -- the folder itself and its subfolders
               let folderFilterURI = null;
               if (folderPath) {
                 const result = getAccessibleFolder(folderPath);
