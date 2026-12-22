@@ -196,7 +196,8 @@ tag, mark or trash operation, including deletions that move messages to Trash.
 Undo checks the current policy and restores only the specific message instances
 that still match the state recorded after the write. Keep the audit log
 and its lock file private. If a crash leaves the last record half-written, the
-daemon drops it with a warning at the next start. See the protocol for timeout and undo behavior.
+daemon drops it with a warning at the next start. See the protocol for timeout
+and undo behavior.
 [Daemon protocol](docs/protocol.md#account-policy).
 
 ---

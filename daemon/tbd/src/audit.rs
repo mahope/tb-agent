@@ -112,7 +112,8 @@ impl Audit {
         while reader.read_until(b'\n', &mut line)? != 0 {
             line_number += 1;
             if !line.ends_with(b"\n") {
-                // The append never completed, so it was never acted on or confirmed.
+                // The append never completed. A lost intent was never sent, but a lost outcome
+                // leaves its write unconfirmed although Thunderbird may have applied it.
                 tracing::warn!(
                     "discarding incomplete audit log record on line {line_number} ({} bytes)",
                     line.len()
