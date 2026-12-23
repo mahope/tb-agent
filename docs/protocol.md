@@ -28,7 +28,8 @@ both files when it shuts down cleanly. The extension uses the sibling file with 
 extension replaced by `.extension.json` (normally `connection.extension.json`). Each token
 authorizes only its matching peer role. Give agent clients access only to the client
 credential, and isolate agents that can run shell commands from the extension credential,
-policy, audit files and upstream bridge.
+policy and audit files. A process holding the extension credential can replace the connected
+extension, read what clients send and return made-up results.
 The full add-on can discover the extension file and rereads it after disconnects. The core
 add-on accepts the extension file selected in its options page. Import it again after restart.
 
@@ -215,7 +216,8 @@ Thunderbird operations already submitted before cancellation may still complete.
 Account policy is loaded at daemon startup. Each `[accounts.<Thunderbird account ID>]`
 table requires an `access` value and a `permissions` array. An absent default policy or
 unlisted account means `headers` plus `read`. An invalid policy or a missing explicitly
-configured file prevents startup. See the [policy example](../README.md#account-policy-and-undo).
+configured file prevents startup. The error for an invalid file gives the line, column and
+offending field or value. See the [policy example](../README.md#account-policy-and-undo).
 
 | Access | Effective permissions |
 | --- | --- |
@@ -231,6 +233,11 @@ configured file prevents startup. See the [policy example](../README.md#account-
 | `trash` | Trash, delete and replace an existing draft |
 | `send` | Save draft, compose, send, reply and forward, including review mode. Calendar writes involving attendees. |
 | `filters`, `rules`, `accounts` | Reserved for future management operations |
+
+Contact operations and calendar operations without attendees (the `experiment.contacts` and
+`experiment.calendar` modules) are not restricted by account policy, including writes.
+The daemon forwards them with an empty `_scope` when the extension announces the module.
+[Calendar writes with attendees](#calendar-writes-with-attendees) need `send`.
 
 Every permission needed for a compound write must be granted on its affected accounts.
 Reply and forward also require full `read` on the source account. Compose always uses the

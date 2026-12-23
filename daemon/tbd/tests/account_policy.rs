@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use tb_client::Client;
-use tb_testkit::{FakeConfig, FakeExtension, INBOX, PERSONAL_INBOX, TestDaemon};
+use tb_testkit::{DRAFTS, FakeConfig, FakeExtension, INBOX, PERSONAL_INBOX, TRASH, TestDaemon};
 
 #[tokio::test]
 async fn headers_default_hides_body_and_send_needs_permission() {
@@ -852,4 +852,154 @@ permissions = ["read"]
         .unwrap_err()
         .to_body();
     assert_eq!(error.code, "invalid_params");
+}
+
+#[tokio::test]
+async fn one_write_permission_does_not_grant_another() {
+    let update = |change: Value| {
+        let mut params = json!({"messageId": "m1@example.com", "folderPath": INBOX});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        ("updateMessage", params)
+    };
+    let tag = update(json!({"addTags": ["test"]}));
+    let mark = update(json!({"read": true}));
+    let moved = update(json!({"moveTo": DRAFTS}));
+    let copied = update(json!({"copyTo": DRAFTS}));
+    let trashed = update(json!({"trash": true}));
+    let moved_to_trash = update(json!({"moveTo": TRASH}));
+    let deleted = (
+        "deleteMessages",
+        json!({"messageIds": ["m1@example.com"], "folderPath": INBOX}),
+    );
+    for (granted, allowed, denied) in [
+        (
+            "move",
+            moved.clone(),
+            vec![
+                tag.clone(),
+                mark.clone(),
+                trashed.clone(),
+                moved_to_trash.clone(),
+                deleted.clone(),
+                update(json!({"moveTo": DRAFTS, "read": true})),
+            ],
+        ),
+        (
+            "tag",
+            tag.clone(),
+            vec![
+                moved.clone(),
+                copied.clone(),
+                trashed.clone(),
+                moved_to_trash.clone(),
+                deleted,
+                update(json!({"moveTo": DRAFTS, "addTags": ["test"]})),
+            ],
+        ),
+        (
+            "trash",
+            trashed,
+            vec![tag, mark, moved, copied, moved_to_trash],
+        ),
+    ] {
+        let daemon = TestDaemon::with_policy(Some(&format!(
+            "[accounts.account1]\naccess = 'full'\npermissions = ['{granted}']"
+        )))
+        .await
+        .unwrap();
+        let extension = FakeExtension::connect(daemon.extension_info(), FakeConfig::default())
+            .await
+            .unwrap();
+        let client = Client::connect(daemon.info(), "policy test").await.unwrap();
+        for (op, params) in denied {
+            let err = client.request(op, params.clone(), None).await.unwrap_err();
+            assert_eq!(
+                err.to_body().code,
+                "permission_denied",
+                "{granted}-only: {op} {params}"
+            );
+        }
+        assert!(extension.calls().is_empty(), "{granted}-only");
+        // The granted write succeeds, so the denials above are not a blanket refusal.
+        client.request(allowed.0, allowed.1, None).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn account_policy_gates_only_calendar_writes_with_attendees() {
+    let daemon = TestDaemon::with_policy(Some(
+        r#"
+[accounts.account1]
+access = "off"
+permissions = []
+[accounts.account2]
+access = "off"
+permissions = []
+"#,
+    ))
+    .await
+    .unwrap();
+    let extension = FakeExtension::connect(
+        daemon.extension_info(),
+        FakeConfig {
+            modules: vec![
+                "core".into(),
+                "experiment.calendar".into(),
+                "experiment.contacts".into(),
+            ],
+            ..FakeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+    let client = Client::connect(daemon.info(), "policy test").await.unwrap();
+    let ops = [
+        ("listCalendars", json!({})),
+        (
+            "createEvent",
+            json!({"title": "test", "startDate": "2026-12-01T10:00:00Z"}),
+        ),
+        ("searchContacts", json!({"query": "test"})),
+        ("deleteContact", json!({"contactId": "contact1"})),
+    ];
+    for (op, params) in ops.clone() {
+        // The fake lacks most of these, so an unsupported_op error comes from the extension.
+        if let Err(err) = client.request(op, params, None).await {
+            assert_eq!(err.to_body().code, "unsupported_op", "{op}");
+        }
+    }
+    let err = client
+        .request(
+            "createEvent",
+            event_with_attendees(Some("work-calendar")),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_body().code, "permission_denied");
+    let calls = extension.calls();
+    assert_eq!(calls.len(), ops.len());
+    for ((op, _), (called, params)) in ops.iter().zip(&calls) {
+        assert_eq!(called, op);
+        assert_eq!(params["_scope"], json!({"accounts": [], "headers": []}));
+    }
+}
+
+#[tokio::test]
+async fn calendar_and_contact_operations_need_their_extension_module() {
+    let (daemon, extension) = TestDaemon::with_extension(FakeConfig::default())
+        .await
+        .unwrap();
+    let client = Client::connect(daemon.info(), "policy test").await.unwrap();
+    for (op, params) in [
+        ("listCalendars", json!({})),
+        ("searchContacts", json!({"query": "test"})),
+    ] {
+        let err = client.request(op, params, None).await.unwrap_err();
+        assert_eq!(err.to_body().code, "unsupported_op", "{op}");
+    }
+    assert!(extension.calls().is_empty());
 }
