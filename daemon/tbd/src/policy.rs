@@ -1,4 +1,4 @@
-//! Authorize resolved Thunderbird resources, then shape restricted read results.
+//! Authorize resolved Thunderbird resources, then filter and shape read results.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -77,8 +77,10 @@ const INVITE_DENIED: &str =
 impl Policy {
     pub fn load(path: &Path, required: bool) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map_err(|_| anyhow::anyhow!("invalid account policy in {}", path.display())),
+            // The TOML error names the line, column and offending field or value.
+            Ok(text) => toml::from_str(&text).map_err(|err| {
+                anyhow::anyhow!("invalid account policy in {}: {err}", path.display())
+            }),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && !required => {
                 Ok(Self::default())
             }
@@ -453,7 +455,25 @@ impl Scope {
         !self.headers.is_empty()
     }
 
+    /// Reads that list across accounts. Only the results can show that the extension kept
+    /// to `_scope`, so the daemon filters these whatever the access level. Other reads
+    /// name their folders in the request, which is authorized before forwarding.
+    pub fn enumerates(op: &str) -> bool {
+        matches!(
+            op,
+            "listAccounts"
+                | "getAccountAccess"
+                | "listFolders"
+                | "searchMessages"
+                | "getRecentMessages"
+                | "searchAttachments"
+        )
+    }
+
+    /// Drop everything outside the scope. Header-only results are also cut down to the
+    /// allowed fields; with full access only, all other fields pass through unchanged.
     pub fn project(&self, inventory: &Inventory, op: &str, result: Value) -> Value {
+        let restricted = self.restricts_results();
         let project_item = |item: Value| {
             let account = match op {
                 "listAccounts" | "getAccountAccess" => item["id"].as_str(),
@@ -464,6 +484,20 @@ impl Scope {
                 return Value::Null;
             };
             if !self.headers.contains(account) || op == "listFolders" {
+                let mut item = item;
+                if let Some(Value::Array(paths)) = item.get_mut("dupLocations") {
+                    paths.retain(|path| {
+                        path.as_str()
+                            .and_then(|path| owner(inventory, path).ok())
+                            .is_some_and(|id| self.accounts.contains(id))
+                    });
+                    // Extensions omit the field when there are no duplicates.
+                    if paths.is_empty()
+                        && let Some(fields) = item.as_object_mut()
+                    {
+                        fields.remove("dupLocations");
+                    }
+                }
                 return item;
             }
             let keys: &[&str] = if matches!(op, "listAccounts" | "getAccountAccess") {
@@ -543,7 +577,11 @@ impl Scope {
                     .remove("accounts")
                     .and_then(|value| value.as_array().cloned())
                     .unwrap_or_default();
-                json!({"mode": "restricted", "accounts": project_list(accounts)})
+                if restricted {
+                    fields = serde_json::Map::from_iter([("mode".into(), json!("restricted"))]);
+                }
+                fields.insert("accounts".into(), project_list(accounts));
+                Value::Object(fields)
             }
             Value::Object(mut fields) if op == "batchGetMessageHeaders" => {
                 let Some(Value::Object(headers)) = fields.remove("headers") else {
@@ -563,34 +601,41 @@ impl Scope {
                     .collect();
                 json!({"headers": headers, "total": fields["total"], "failed": fields["failed"]})
             }
-            Value::Object(fields) if op == "listFolders" => {
+            Value::Object(mut fields) if op == "listFolders" => {
                 let Some(columns) = fields.get("columns").and_then(Value::as_array) else {
                     return Value::Null;
                 };
                 let Some(index) = columns.iter().position(|column| column == "accountId") else {
                     return Value::Null;
                 };
-                let Some(rows) = fields.get("rows").and_then(Value::as_array) else {
+                let Some(Value::Array(rows)) = fields.get_mut("rows") else {
                     return Value::Null;
                 };
-                let rows: Vec<_> = rows
-                    .iter()
-                    .filter(|row| {
-                        row.get(index)
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| self.accounts.contains(id))
-                    })
-                    .collect();
-                json!({"columns": columns, "rows": rows})
+                rows.retain(|row| {
+                    row.get(index)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| self.accounts.contains(id))
+                });
+                if restricted {
+                    fields.retain(|key, _| matches!(key.as_str(), "columns" | "rows"));
+                }
+                Value::Object(fields)
             }
             Value::Array(items) => project_list(items),
-            Value::Object(mut fields) if matches!(op, "searchMessages" | "getRecentMessages") => {
-                fields.retain(|key, value| match key.as_str() {
-                    "messages" => value.is_array(),
-                    "hasMore" => value.is_boolean(),
-                    "count" | "totalMatches" | "offset" | "limit" => value.is_number(),
-                    _ => false,
-                });
+            Value::Object(mut fields)
+                if matches!(
+                    op,
+                    "searchMessages" | "getRecentMessages" | "searchAttachments"
+                ) =>
+            {
+                if restricted {
+                    fields.retain(|key, value| match key.as_str() {
+                        "messages" => value.is_array(),
+                        "hasMore" => value.is_boolean(),
+                        "count" | "totalMatches" | "offset" | "limit" => value.is_number(),
+                        _ => false,
+                    });
+                }
                 if let Some(Value::Array(items)) = fields.remove("messages") {
                     fields.insert("messages".into(), project_list(items));
                 }
@@ -604,6 +649,64 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_access_projection_drops_foreign_rows_and_keeps_other_fields() {
+        let inventory: Inventory = serde_json::from_value(json!({
+            "accounts": ["a", "b"],
+            "folders": {"a/inbox": "a", "a/archive": "a", "b/inbox": "b"},
+            "identities": {},
+            "trashFolders": {}
+        }))
+        .unwrap();
+        let scope = Scope {
+            accounts: BTreeSet::from(["a".into()]),
+            headers: BTreeSet::new(),
+        };
+        let mine = json!({"id": "1", "folderPath": "a/inbox", "body": "text",
+            "dupLocations": ["a/archive", "b/inbox", "unknown"]});
+        let kept = json!({"id": "1", "folderPath": "a/inbox", "body": "text",
+            "dupLocations": ["a/archive"]});
+        let other = json!({"id": "2", "folderPath": "b/inbox"});
+        let unnamed = json!({"id": "3"});
+        let rows = json!([mine, other, unnamed]);
+        let foreign_copy = json!([{"folderPath": "a/inbox", "dupLocations": ["b/inbox"]}]);
+        assert_eq!(
+            scope.project(&inventory, "searchMessages", foreign_copy),
+            json!([{"folderPath": "a/inbox"}])
+        );
+        let cases = [
+            ("searchMessages", rows.clone(), json!([kept])),
+            (
+                "searchAttachments",
+                json!({"messages": rows, "truncated": true, "message": "partial"}),
+                json!({"messages": [kept], "truncated": true, "message": "partial"}),
+            ),
+            (
+                "getRecentMessages",
+                json!({"count": 1, "truncated": true}),
+                json!({"count": 1, "truncated": true}),
+            ),
+            (
+                "listAccounts",
+                json!([{"id": "a", "name": "A"}, {"id": "b"}]),
+                json!([{"id": "a", "name": "A"}]),
+            ),
+            (
+                "getAccountAccess",
+                json!({"mode": "all", "accounts": [{"id": "a"}, {"id": "b"}]}),
+                json!({"mode": "all", "accounts": [{"id": "a"}]}),
+            ),
+            (
+                "listFolders",
+                json!({"columns": ["accountId"], "rows": [["a"], ["b"]], "note": "n"}),
+                json!({"columns": ["accountId"], "rows": [["a"]], "note": "n"}),
+            ),
+        ];
+        for (op, result, expected) in cases {
+            assert_eq!(scope.project(&inventory, op, result), expected, "{op}");
+        }
+    }
 
     #[test]
     fn access_and_permission_matrix() {
@@ -626,5 +729,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("tb-policy-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn missing_default_policy_grants_header_reads_only() {
+        let policy = Policy::load(&scratch("absent"), false).unwrap();
+        assert!(policy.allows("account1", Permission::Read));
+        assert!(policy.headers("account1"));
+        for permission in [
+            Permission::Move,
+            Permission::Tag,
+            Permission::Trash,
+            Permission::Send,
+        ] {
+            assert!(!policy.allows("account1", permission), "{permission:?}");
+        }
+    }
+
+    #[test]
+    fn missing_configured_policy_is_an_error() {
+        let path = scratch("required");
+        let error = Policy::load(&path, true).err().unwrap();
+        assert!(format!("{error:#}").contains(&path.display().to_string()));
+    }
+
+    #[test]
+    fn invalid_policy_reports_line_and_field() {
+        let path = scratch("invalid");
+        for (text, expected) in [
+            (
+                "[accounts.a]\naccess = 'full'\npermisions = []\n",
+                ["line 3", "permisions"],
+            ),
+            (
+                "[accounts.a]\naccess = 'ful'\npermissions = []\n",
+                ["line 2", "ful"],
+            ),
+            (
+                "[accounts.a]\naccess = 'full'\npermissions = 'read'\n",
+                ["line 3", "permissions"],
+            ),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let message = Policy::load(&path, true).err().unwrap().to_string();
+            for part in expected {
+                assert!(message.contains(part), "{part} not in {message}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

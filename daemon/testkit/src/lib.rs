@@ -52,6 +52,8 @@ pub struct FakeConfig {
     pub reject_send: bool,
     /// Advertise calendar identities, as current extensions do.
     pub calendar_inventory: bool,
+    /// Simulate an extension that does not honour `_scope.accounts`.
+    pub ignore_scope: bool,
 }
 
 impl Default for FakeConfig {
@@ -65,6 +67,7 @@ impl Default for FakeConfig {
             write_reply_delay: Duration::ZERO,
             reject_send: false,
             calendar_inventory: true,
+            ignore_scope: false,
         }
     }
 }
@@ -133,6 +136,10 @@ impl FakeExtension {
                 seen.lock().unwrap().push((op.clone(), params.clone()));
                 if params.get("messageId").and_then(Value::as_str) == Some(HANG_MESSAGE) {
                     continue; // never answers, to test timeouts, cancels and disconnects
+                }
+                let mut params = params;
+                if config.ignore_scope && params["_scope"].is_object() {
+                    params["_scope"]["accounts"] = json!(["account1", "account2"]);
                 }
                 let frames = match mailbox.handle(&op, &params, &config) {
                     Ok(result)
@@ -411,6 +418,29 @@ impl Mailbox {
                 .filter(|account| scoped(params, account["id"].as_str().unwrap()))
                 .collect(),
             )),
+            "getAccountAccess" => {
+                let accounts: Vec<Value> = ["account1", "account2"]
+                    .into_iter()
+                    .filter(|id| scoped(params, id))
+                    .map(|id| json!({"id": id}))
+                    .collect();
+                Ok(json!({"mode": "all", "accounts": accounts}))
+            }
+            "searchAttachments" => {
+                if params.get("nameContains").is_none() && params.get("contentType").is_none() {
+                    return Err((
+                        "invalid_params".into(),
+                        "nameContains or contentType is required".into(),
+                    ));
+                }
+                let hits: Vec<Value> = self
+                    .messages
+                    .iter()
+                    .filter(|m| can_access(m))
+                    .cloned()
+                    .collect();
+                Ok(json!({"messages": hits}))
+            }
             "listFolders" => {
                 let all = [
                     ("account1", "Inbox", INBOX, 3, 1),

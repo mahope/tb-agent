@@ -298,9 +298,7 @@ impl Hub {
                         .map(|write| (request(route.op, params), None, Some(write)))
                 }
             } else {
-                let projection = route
-                    .scope
-                    .restricts_results()
+                let projection = (route.scope.restricts_results() || Scope::enumerates(&route.op))
                     .then(|| (route.scope, route.op.clone(), String::new(), 0));
                 Ok((request(route.op, params), projection, None))
             }
@@ -604,8 +602,21 @@ impl Hub {
                     } else {
                         result
                     };
-                    if let Some(value) = value.filter(|_| ok) {
-                        send_projected(&client_tx, client_id, scope.project(inventory, &op, value));
+                    let value = value
+                        .filter(|_| ok)
+                        .map(|value| scope.project(inventory, &op, value))
+                        .filter(|value| !value.is_null());
+                    if let Some(value) = value {
+                        send_projected(&client_tx, client_id, value);
+                    } else if !ok && !scope.restricts_results() {
+                        // With full access only, the extension's own error is safe to show.
+                        let _ = client_tx.send(Out::Frame(Frame::Response {
+                            id: client_id,
+                            ok,
+                            result: None,
+                            error,
+                            streamed: false,
+                        }));
                     } else {
                         let error_code = match error.as_ref().map(|error| error.code.as_str()) {
                             Some("not_found") => "not_found",
@@ -614,7 +625,7 @@ impl Hub {
                         let _ = client_tx.send(Out::Frame(Frame::err(
                             client_id,
                             error_code,
-                            "restricted read could not be completed",
+                            "read could not be completed within the account policy",
                         )));
                     }
                 } else {

@@ -6927,7 +6927,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
               const endDateTs = parsedEndDate !== null ? (parsedEndDate + endDateOffset) * 1000 : null;
               const startDateTs = parsedStartDate !== null ? parsedStartDate * 1000 : null;
 
-              // Resolve folder filter upfront -- match by URI prefix for subfolder inclusion
+              // Resolve folder filter upfront -- the folder itself and its subfolders
               let folderFilterURI = null;
               if (folderPath) {
                 const result = getAccessibleFolder(folderPath);
@@ -6986,8 +6986,10 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                           if (!folder) continue;
                           if (!isFolderAccessible(folder)) continue;
 
-                          // Folder filter (URI prefix match includes subfolders)
-                          if (folderFilterURI && !folder.URI.startsWith(folderFilterURI)) continue;
+                          // Folder filter includes subfolders, but not other folders or
+                          // accounts whose URI merely starts with the same text.
+                          if (folderFilterURI && folder.URI !== folderFilterURI &&
+                              !folder.URI.startsWith(`${folderFilterURI.replace(/\/$/, "")}/`)) continue;
 
                           // Date filters (timestamps in microseconds)
                           const msgDateTs = msgHdr.date || 0;
@@ -16055,7 +16057,7 @@ var mcpServer = class extends ExtensionCommon.ExtensionAPI {
                   return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, convertResult(item, field)]));
                 }
                 if (typeof value === "string" && ["folderPath", "path", "parentFolderPath", "newPath", "trashFolderPath",
-                  "searchFolderPaths", "newFolderPath", "moveTo", "copyTo"].includes(key)) {
+                  "searchFolderPaths", "newFolderPath", "moveTo", "copyTo", "dupLocations"].includes(key)) {
                   try {
                     const found = MailServices.folderLookup.getFolderForURL(value);
                     if (found && isFolderAccessible(found)) return context.extension.folderManager.convert(found).id;
