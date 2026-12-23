@@ -137,7 +137,7 @@ const reconnect = connectDaemon({
     if (!independent && (args._scope.headers.length ||
         (!(settings.allowedAccounts ?? []).every(account => args._scope.accounts.includes(account)) &&
          !await confinedToScope(op, args)))) {
-      throw new ToolError("access_denied", "This optional mail operation requires full access to every account it can reach. Name a folder in a fully accessible account.");
+      throw new ToolError("access_denied", "This optional mail operation requires full access to every account it can reach. It is refused while an account in scope is limited to headers. Otherwise, name a folder (for dryRunCompose, a from identity) in a fully accessible account.");
     }
     signal.throwIfAborted();
     const integration = experiment();

@@ -318,20 +318,20 @@ open their bodies, parse attachments or save them to disk. Enforce the scope on 
 resolved resource, including configured copies and destination folders. Experiment mail
 operations require full access on every account they can reach. A call confined to named
 accounts (`refreshFolder`, `dryRunCompose`, `getMessage` with attachments or inline images,
-`getMessages` with attachments, and `searchAttachments` or a body search with `folderPath`) needs full
-access only there. Without that confinement, every exposed account must be in scope with
-full access. A move to a
-registered Trash folder or one of its descendants requires both `move` and `trash`.
+`getMessages` with attachments, and `searchAttachments` or a body search with `folderPath`)
+needs full access only there. Without that confinement, every exposed account must be in
+scope with full access. A move to a registered Trash folder or one of its descendants
+requires both `move` and `trash`.
 Restricted batch reads preserve row order and keep an error row for each failed read.
 The daemon replaces per-row error details with a generic message.
 
 The daemon does not rely on the extension's scope enforcement alone for listings and
 searches (`listAccounts`, `getAccountAccess`, `listFolders`, `searchMessages`,
 `getRecentMessages`, `searchAttachments`). Whatever the access level, it drops rows and
-`dupLocations` entries outside `_scope.accounts`, using the advertised inventory. Each row must name its account
-(`id`, `accountId` or `folderPath`) or it is dropped. Counts such as `count` and
-`totalMatches` cannot be checked and are passed on as reported. With full access only,
-other fields and extension errors pass through unchanged.
+`dupLocations` entries outside `_scope.accounts`, using the advertised inventory. Each row
+must name its account (`id`, `accountId` or `folderPath`) or it is dropped. Counts such as
+`count` and `totalMatches` cannot be checked and are passed on as reported. With full access
+only, other fields and extension errors pass through unchanged.
 
 ### Audit and undo
 

@@ -159,8 +159,8 @@ Calendar writes involving attendees need `send` on the account of the calendar's
 The daemon policy does not restrict other calendar operations or any contact operations,
 not even when every account is `off`. They are available only when you enable the calendar
 or contacts module in the extension options; contact writes also need their own opt-in
-there. Direct sending requires both the user opt-in and the advanced mail module. The upstream HTTP bridge cannot be
-started from tb-agent; all access goes through the daemon.
+there. Direct sending requires both the user opt-in and the advanced mail module. The
+upstream HTTP bridge cannot be started from tb-agent; all access goes through the daemon.
 
 `connection.extension.json` lies next to `connection.json` with the same owner-only
 permissions. A process that can read it can register as the extension. That gives no
