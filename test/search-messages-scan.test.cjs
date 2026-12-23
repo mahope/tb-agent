@@ -1558,3 +1558,17 @@ describe("searchMessages protects subjects of encrypted mail", () => {
     assert.equal(folder.stats.contentReads, 0);
   });
 });
+
+describe("searchMessages body search folder filter", () => {
+  it("keeps subfolders and excludes folders whose URI only shares a prefix", async () => {
+    const child = makeFolder("Archive/2026", { count: 1 });
+    const archive = makeFolder("Archive", { count: 1, children: [child] });
+    const sibling = makeFolder("Archive2", { count: 1 });
+    const other = makeFolder("Archive", { account: "account1.example", count: 1 });
+    other.URI = `${archive.URI}.example/INBOX`;
+    const glodaItems = [archive, child, sibling, other].map(folder => ({ folderMessage: folder.headers.get(1) }));
+    const h = makeHarness({ roots: [archive, sibling, other], glodaItems });
+    const result = await h.search({ query: "body", searchBody: true, folderPath: archive.URI, dedupByMessageId: false });
+    assert.deepEqual(result.map(row => row.folderPath).sort(), [archive.URI, child.URI]);
+  });
+});

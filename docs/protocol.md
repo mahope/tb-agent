@@ -308,7 +308,12 @@ deduplication, counts and pagination to the authorized resources before executin
 operation. For header-only messages, search only sender, subject, date, folder and flags.
 For mixed batch reads, fetch only headers for entries in header-only accounts. Do not
 open their bodies, parse attachments or save them to disk. Enforce the scope on every
-resolved resource, including configured copies and destination folders. A move to a
+resolved resource, including configured copies and destination folders. Experiment mail
+operations require full access on every account they can reach. A call confined to named
+accounts (`refreshFolder`, `dryRunCompose`, `getMessage` with attachments or inline images,
+`getMessages` with attachments, and `searchAttachments` or a body search with `folderPath`) needs full
+access only there. Without that confinement, every exposed account must be in scope with
+full access. A move to a
 registered Trash folder or one of its descendants requires both `move` and `trash`.
 Restricted batch reads preserve row order and keep an error row for each failed read.
 The daemon replaces per-row error details with a generic message.
